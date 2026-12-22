@@ -1,0 +1,87 @@
+# Shared configuration for the SecureQwen re-implementation.
+# Task configs (function_level.yaml, source_code_level.yaml, vudenc.yaml)
+# deep-merge over this file.
+
+seed: 42
+
+paths:
+  raw: data/raw
+  interim: data/interim
+  processed: data/processed
+  checkpoints: checkpoints
+  outputs: outputs
+  logs: logs
+
+tokenizer:
+  # Real Qwen2 tokenizer even for the tiny verification model, so token
+  # statistics and pooling behavior match the full model.
+  name: Qwen/CodeQwen1.5-7B
+  max_length: 2048            # Tables 5/6/10/11 all cap at 2048 (NOT 65536)
+  padding_side: left          # decoder-only classification: pool at the true
+                              # last non-pad token; left padding keeps EOS last
+                              # for every row in a padded batch
+  append_eos: true            # explicitly append EOS before padding
+
+model:
+  name: Qwen/CodeQwen1.5-7B
+  # size: tiny  -> random-init Qwen2ForSequenceClassification on a small
+  #                config (pipeline verification, CPU-capable)
+  # size: full  -> pretrained Qwen/CodeQwen1.5-7B backbone
+  size: tiny
+  tiny:
+    hidden_size: 128
+    intermediate_size: 256
+    num_hidden_layers: 2
+    num_attention_heads: 4
+    num_key_value_heads: 2
+    vocab_size: 32000
+    max_position_embeddings: 2048
+  tuning: full                # full | lora | qlora
+  lora:
+    r: 16
+    alpha: 32
+    dropout: 0.05
+    target_modules: [q_proj, k_proj, v_proj, o_proj, gate_proj, up_proj, down_proj]
+    modules_to_save: [score]
+  qlora:
+    load_in_4bit: true
+    bnb_4bit_quant_type: nf4
+    bnb_4bit_compute_dtype: bfloat16
+    # bitsandbytes is Linux/Colab-only; QLoRA must run there.
+
+train:
+  epochs: 1
+  learning_rate: 0.0001
+  optimizer: adamw            # paper: Adam betas=(0.9,0.999) eps=1e-8
+  betas: [0.9, 0.999]
+  eps: 1.0e-08
+  weight_decay: 0.01          # OMITTED by paper; documented default
+  max_grad_norm: 1.0          # OMITTED by paper; documented default
+  lr_scheduler_type: linear   # OMITTED by paper; documented default
+  warmup_ratio: 0.03          # OMITTED by paper; documented default
+  per_device_train_batch_size: 4
+  per_device_eval_batch_size: 8
+  gradient_accumulation_steps: 1   # set so per_device*accum*world=32 (Table 7)
+  gradient_checkpointing: false    # auto-enabled for LoRA/QLoRA
+  fp16: false
+  bf16: false                    # set true on Ampere+ CUDA; CPU keeps fp32
+  logging_steps: 10
+  save_steps: 200
+  dataloader_num_workers: 0
+  eval_strategy: "no"            # paper trains 1 epoch, no mid-train eval
+  early_stopping: false
+
+data:
+  test_size: 0.1
+  val_size: 0.0
+  min_class_count: 1000
+  cwe_cap: 10000
+  safe_cap: 30000
+  strategies: most_frequent_cwe
+  analyzer_timeout: 20.0
+  normalize_dedup: false
+  strip_comments: false
+
+output:
+  plot_format: png
+  dpi: 150

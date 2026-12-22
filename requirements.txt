@@ -1,0 +1,25 @@
+# SecureQwen re-implementation — pinned versions used for verification (2026-12-22)
+# Python 3.13 tested. QLoRA additionally needs bitsandbytes (Linux/Colab only).
+torch>=2.8
+transformers>=5.27
+datasets>=5.2
+peft>=0.22
+accelerate>=1.16
+fsspec>=2025.9
+pyarrow>=27
+numpy>=2.4
+pandas>=2.3
+PyYAML>=6.0
+scikit-learn>=1.7
+matplotlib>=3.10
+seaborn>=0.13
+tokenizers>=0.23
+tqdm>=4.67
+requests>=2.32
+# Static analyzers (labeling)
+bandit>=1.9
+pylint>=3.3
+# Optional (recommended labelers; absence is logged, not fatal)
+# semgrep
+# pytest for tests
+pytest>=9.1
