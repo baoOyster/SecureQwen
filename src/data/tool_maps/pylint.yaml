@@ -1,0 +1,9 @@
+# PyLint diagnostics mapped to CWEs (DEVIATIONS #1.4: exception family ->
+# CWE-703 only; PyLint has no native security checks for CWE-259).
+W0702: [CWE-703]
+W0703: [CWE-703]
+W0707: [CWE-703]
+W0718: [CWE-703]
+W0719: [CWE-703]
+W0611: [CWE-703]
+E0711: [CWE-703]

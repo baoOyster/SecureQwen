@@ -1,0 +1,10 @@
+# Minimal CodeQL query-id -> CWE map (hook; not run by default).
+py/sql-injection: [CWE-89]
+py/command-line-injection: [CWE-78]
+py/path-injection: [CWE-22]
+py/code-injection: [CWE-78]
+py/clear-text-logging-sensitive-data: [CWE-319]
+py/weak-cryptographic-algorithm: [CWE-327]
+py/insecure-randomness: [CWE-330]
+py/unsafe-deserialization: [CWE-502]
+py/request-forgery: [CWE-295]

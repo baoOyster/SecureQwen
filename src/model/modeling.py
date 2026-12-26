@@ -76,6 +76,50 @@ def tiny_config(cfg: dict, vocab_size: int | None = None):
     )
 
 
+def _qlora_compute_dtype(q: dict):
+    dtype = getattr(torch, q.get("bnb_4bit_compute_dtype", "bfloat16"))
+    if (dtype is torch.bfloat16 and torch.cuda.is_available()
+            and not torch.cuda.is_bf16_supported()):
+        logger.warning("bfloat16 unsupported on this GPU; using float16 "
+                       "for bnb_4bit_compute_dtype")
+        dtype = torch.float16
+    return dtype
+
+
+def _load_backbone(cfg: dict, tokenizer=None, quantize: bool = False):
+    """Load the pretrained Qwen2ForSequenceClassification backbone."""
+    model_cfg = cfg["model"]
+    name = model_cfg["name"]
+    num_labels = cfg["num_labels"]
+    config = AutoConfig.from_pretrained(name)
+    config.num_labels = num_labels
+    config.pad_token_id = tokenizer.pad_token_id if tokenizer is not None else 2
+    if quantize:
+        try:
+            import bitsandbytes as bnb  # noqa: F401
+        except ImportError:
+            raise RuntimeError(
+                "tuning=qlora requires bitsandbytes (Linux/Colab only). "
+                "Use tuning=lora on this machine or qlora on Colab."
+            )
+        from transformers import BitsAndBytesConfig
+
+        q = model_cfg["qlora"]
+        bnb_cfg = BitsAndBytesConfig(
+            load_in_4bit=q["load_in_4bit"],
+            bnb_4bit_quant_type=q["bnb_4bit_quant_type"],
+            bnb_4bit_compute_dtype=_qlora_compute_dtype(q),
+            bnb_4bit_use_double_quant=q.get("use_double_quant", False),
+        )
+        return AutoModelForSequenceClassification.from_pretrained(
+            name, num_labels=num_labels, quantization_config=bnb_cfg)
+    dtype = torch.float32
+    if torch.cuda.is_available():
+        dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
+    return AutoModelForSequenceClassification.from_pretrained(
+        name, num_labels=num_labels, torch_dtype=dtype)
+
+
 def build_model(cfg: dict, tokenizer=None):
     """Build Qwen2ForSequenceClassification per config; sets pad_token_id."""
     model_cfg = cfg["model"]
@@ -101,36 +145,20 @@ def build_model(cfg: dict, tokenizer=None):
         logger.info("built TINY verification model (%s labels)", num_labels)
         return model
 
-    # Full pretrained backbone
-    name = model_cfg["name"]
-    config = AutoConfig.from_pretrained(name)
-    config.num_labels = num_labels
-    config.pad_token_id = tokenizer.pad_token_id if tokenizer is not None else 2
     tuning = model_cfg.get("tuning", "full")
+    model = _load_backbone(cfg, tokenizer, quantize=(tuning == "qlora"))
 
     if tuning == "qlora":
-        try:
-            import bitsandbytes as bnb  # noqa: F401
-        except ImportError:
-            raise RuntimeError(
-                "tuning=qlora requires bitsandbytes (Linux/Colab only). "
-                "Use tuning=lora on this machine or qlora on Colab."
-            )
-        q = model_cfg["qlora"]
-        model = AutoModelForSequenceClassification.from_pretrained(
-            name,
-            num_labels=num_labels,
-            load_in_4bit=q["load_in_4bit"],
-            bnb_4bit_quant_type=q["bnb_4bit_quant_type"],
-            bnb_4bit_compute_dtype=getattr(torch, q["bnb_4bit_compute_dtype"]),
-        )
-    else:
-        model = AutoModelForSequenceClassification.from_pretrained(
-            name, num_labels=num_labels,
-            torch_dtype=torch.bfloat16 if torch.cuda.is_available() else torch.float32,
-        )
+        from peft import prepare_model_for_kbit_training
+
+        model = prepare_model_for_kbit_training(
+            model, use_gradient_checkpointing=True)
 
     if tuning in ("lora", "qlora"):
+        # required so gradients reach LoRA adapters under checkpointing
+        if hasattr(model, "enable_input_require_grads"):
+            model.enable_input_require_grads()
+        model.config.use_cache = False
         from peft import LoraConfig, get_peft_model
 
         lora_cfg = model_cfg["lora"]
@@ -152,7 +180,34 @@ def build_model(cfg: dict, tokenizer=None):
         model.gradient_checkpointing_enable()
         logger.info("gradient checkpointing enabled")
 
-    logger.info("built FULL model %s (%s, %s labels)", name, tuning, num_labels)
+    logger.info("built FULL model %s (%s, %s labels)", model_cfg["name"],
+                tuning, num_labels)
+    return model
+
+
+def load_model_for_inference(cfg: dict, tokenizer, checkpoint: str | Path):
+    """Load a trained checkpoint: plain HF model or PEFT adapter + base."""
+    ckpt = Path(checkpoint)
+    if (ckpt / "adapter_config.json").exists():
+        tuning = cfg["model"].get("tuning", "full")
+        if tuning not in ("lora", "qlora"):
+            raise ValueError(
+                f"{ckpt} contains a PEFT adapter but model.tuning={tuning!r}; "
+                "set model.tuning=lora (or qlora) in the eval config")
+        from peft import PeftModel
+
+        base = _load_backbone(cfg, tokenizer, quantize=(tuning == "qlora"))
+        model = PeftModel.from_pretrained(base, str(ckpt))
+        model.eval()
+        logger.info("loaded PEFT adapter (%s) from %s", tuning, ckpt)
+        return model
+
+    model = AutoModelForSequenceClassification.from_pretrained(
+        str(ckpt), num_labels=cfg["num_labels"], local_files_only=True)
+    if tokenizer is not None and getattr(tokenizer, "pad_token_id", None) is not None:
+        model.config.pad_token_id = tokenizer.pad_token_id
+    model.eval()
+    logger.info("loaded full/tiny checkpoint from %s", ckpt)
     return model
 
 

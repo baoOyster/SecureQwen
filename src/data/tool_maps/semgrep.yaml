@@ -1,0 +1,13 @@
+# Minimal Semgrep rule -> CWE map (common Python security rules).
+python.lang.security.audit.eval-detected: [CWE-78]
+python.lang.security.audit.exec-detected: [CWE-78]
+python.lang.security.audit.subprocess-shell-true: [CWE-78]
+python.lang.security.audit.formatted-sql-string: [CWE-89]
+python.lang.security.audit.sqli: [CWE-89]
+python.lang.security.audit.dangerous-subprocess-use: [CWE-78]
+python.lang.security.audit.insecure-transport: [CWE-319]
+python.lang.security.audit.weak-hash: [CWE-327]
+python.lang.security.audit.insecure-random: [CWE-330]
+python.lang.security.audit.unsafe-deserialization: [CWE-502]
+python.lang.security.audit.path-traversal: [CWE-22]
+python.lang.security.audit.requests-without-timeout: [CWE-400]

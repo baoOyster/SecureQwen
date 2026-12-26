@@ -20,32 +20,30 @@ from sklearn.metrics import (
     confusion_matrix,
     precision_recall_fscore_support,
 )
-from transformers import Trainer
+from transformers import AutoTokenizer, Trainer
 
 from .common import get_logger, load_config, read_json, read_jsonl, set_seed, write_json
-from .model.modeling import build_model, build_tokenizer
+from .model.modeling import build_tokenizer, load_model_for_inference
 from .model.tokenization import data_collator, tokenize_dataset, token_length_stats
 
 logger = get_logger("evaluate", log_file="logs/evaluate.log")
 
 
 def load_trained(cfg: dict, checkpoint: str | None):
-    tokenizer = build_tokenizer(cfg)
-    model = build_model(cfg, tokenizer)
-    ckpt = checkpoint or str(
-        Path(cfg["paths"]["checkpoints"]) / cfg["task"] / "run" / "final")
-    if not Path(ckpt).exists():
+    ckpt = Path(checkpoint or (
+        Path(cfg["paths"]["checkpoints"]) / cfg["task"] / "run" / "final"))
+    if not ckpt.exists():
         raise FileNotFoundError(
             f"no trained checkpoint at {ckpt}; run train.py first (smoke test "
             "writes to checkpoints/<task>/run/final)")
-    from transformers import AutoModelForSequenceClassification
-
-    # Load trained weights over the constructed model (handles LoRA wrappers)
-    model = AutoModelForSequenceClassification.from_pretrained(
-        ckpt, num_labels=cfg["num_labels"],
-        local_files_only=True,
-    )
-    model.eval()
+    try:
+        tokenizer = AutoTokenizer.from_pretrained(str(ckpt), local_files_only=True)
+    except Exception:  # noqa: BLE001 - adapter dirs may lack tokenizer files
+        tokenizer = build_tokenizer(cfg)
+    if tokenizer.pad_token_id is None:
+        tokenizer.pad_token = tokenizer.eos_token
+    tokenizer.padding_side = cfg["tokenizer"].get("padding_side", "left")
+    model = load_model_for_inference(cfg, tokenizer, str(ckpt))
     return model, tokenizer
 
 

@@ -1,8 +1,9 @@
 # Data & artifacts (never commit datasets/checkpoints/keys)
-data/
-checkpoints/
-outputs/
-logs/
+# Anchored to the repo root so source packages like src/data/ are committed.
+/data/
+/checkpoints/
+/outputs/
+/logs/
 *.ckpt
 *.safetensors
 *.bin

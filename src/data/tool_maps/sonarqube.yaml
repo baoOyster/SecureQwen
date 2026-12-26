@@ -1,0 +1,7 @@
+# Minimal SonarQube rule -> CWE map (server-based; disabled by default).
+python:S2070: [CWE-327]
+python:S2245: [CWE-330]
+python:S2257: [CWE-327]
+python:S3649: [CWE-89]
+python:S5334: [CWE-502]
+python:S2083: [CWE-22]

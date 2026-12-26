@@ -13,9 +13,12 @@ Examples:
 from __future__ import annotations
 
 import argparse
+import copy
 import json
 import sys
 from pathlib import Path
+
+import yaml
 
 from .common import get_logger, load_config, set_seed, write_json
 
@@ -31,6 +34,7 @@ def stage_data(cfg_path: str, args) -> None:
     argv_backup = sys.argv
     sys.argv = [
         "build_dataset",
+        "--config", cfg_path,
         "--mode", "B" if args.force_mode_b else "auto",
         "--label-set", load_config(cfg_path)["label_set"],
         "--codeparrot" if args.codeparrot else "--no-codeparrot",
@@ -43,6 +47,7 @@ def stage_data(cfg_path: str, args) -> None:
         "--synthetic-mode", args.synthetic_mode,
         "--synthetic-max-items", str(args.synthetic_max_items),
         "--strategies", args.strategies,
+        "--tools", getattr(args, "tools", ""),
         "--seed", "42",
     ]
     try:
@@ -55,12 +60,16 @@ def stage_data(cfg_path: str, args) -> None:
         sys.argv = argv_backup
 
 
-def _offline_fixture_dataset(label_set: str, n_total: int = 240) -> str:
+def _offline_fixture_dataset(label_set: str, n_total: int = 240,
+                             out_dir: str | Path | None = None) -> str:
     """Build a deterministic offline dataset for pipeline verification.
 
-    Generates compilable/vulnerable snippets with known labels, then runs
-    the real extraction -> labeling -> split pipeline.
+    Generates compilable/vulnerable snippets with known labels, then runs the
+    real extraction -> labeling -> split pipeline. Writes under an isolated
+    `smoke_<label_set>` directory so real processed data is never overwritten.
     """
+    import collections
+
     from .data.generate_synthetic import generate_safe_dryrun, generate_vulnerable_dryrun
     from .data.build_splits import build_splits
     from .data.label_static import label_snippets
@@ -78,15 +87,24 @@ def _offline_fixture_dataset(label_set: str, n_total: int = 240) -> str:
                              tools=["bandit"], timeout=15.0)
     artifacts = build_splits(labeled, label_set=label_set, min_class_count=10,
                              cwe_cap=10000, safe_cap=10000, seed=42)
-    out_dir = Path("data/processed") / label_set
+    out_dir = Path(out_dir) if out_dir else (
+        Path("data/processed") / f"smoke_{label_set}")
+    out_dir.mkdir(parents=True, exist_ok=True)
     for split in ("train", "val", "test"):
         if artifacts[split]:
             from .common import write_jsonl
 
             write_jsonl(out_dir / f"{split}.jsonl", artifacts[split])
+
+    def _lc(split_rows):
+        return dict(collections.Counter(str(r.get("label")) for r in split_rows))
+
     write_json(out_dir / "dataset_stats.json", {
         "mode": "B", "reconstructed": True, "fixture": True,
-        "splits": {s: {"rows": len(artifacts[s])} for s in ("train", "val", "test")},
+        "splits": {
+            s: {"rows": len(artifacts[s]), "label_counts": _lc(artifacts[s])}
+            for s in ("train", "val", "test")
+        },
         "unk_count": artifacts["unk_count"],
     })
     logger.info("fixture dataset -> %s (train=%d test=%d)",
@@ -114,13 +132,33 @@ def stage_compare(task: str) -> dict:
 
 
 def run_smoke(cfg_path: str = "configs/function_level.yaml", max_steps: int = 3) -> dict:
-    """Full offline verification: fixture data -> tiny train -> eval -> plots."""
+    """Full offline verification: fixture data -> tiny train -> eval -> plots.
+
+    Always forces the tiny verification model and isolated smoke paths, even
+    when a full-Colab config is passed.
+    """
     cfg = load_config(cfg_path)
     set_seed(cfg["seed"])
     task = cfg["task"]
-    processed_dir = _offline_fixture_dataset(cfg["label_set"])
-    ckpt = stage_train(cfg_path, max_steps=max_steps, processed_dir=processed_dir)
-    result = stage_eval(cfg_path, checkpoint=str(ckpt), processed_dir=processed_dir)
+    processed_dir = _offline_fixture_dataset(
+        cfg["label_set"], out_dir=Path("data/processed") / f"smoke_{cfg['label_set']}")
+
+    smoke_cfg = copy.deepcopy(cfg)
+    smoke_cfg["model"]["size"] = "tiny"
+    smoke_cfg["model"]["tuning"] = "full"
+    smoke_cfg["paths"]["checkpoints"] = str(
+        Path(cfg["paths"]["checkpoints"]) / "smoke")
+    smoke_cfg["paths"]["outputs"] = str(Path(cfg["paths"]["outputs"]) / "smoke")
+    smoke_cfg["paths"]["logs"] = str(Path(cfg["paths"]["logs"]) / "smoke")
+    logs_dir = Path(smoke_cfg["paths"]["logs"])
+    logs_dir.mkdir(parents=True, exist_ok=True)
+    smoke_cfg_path = logs_dir / "smoke_config.yaml"
+    smoke_cfg_path.write_text(yaml.safe_dump(smoke_cfg), encoding="utf-8")
+
+    ckpt = stage_train(str(smoke_cfg_path), max_steps=max_steps,
+                       processed_dir=processed_dir)
+    result = stage_eval(str(smoke_cfg_path), checkpoint=str(ckpt),
+                        processed_dir=processed_dir)
     out_dir = Path(cfg["paths"]["outputs"]) / task
     summary = {
         "mode": "smoke",
@@ -155,6 +193,8 @@ def main() -> None:
     ap.add_argument("--synthetic-mode", default="dry-run")
     ap.add_argument("--synthetic-max-items", type=int, default=600)
     ap.add_argument("--strategies", default="most_frequent_cwe")
+    ap.add_argument("--tools", default="",
+                    help="comma-separated labelers (default: all available)")
     ap.add_argument("--force-mode-b", action="store_true", default=False)
     args = ap.parse_args()
 

@@ -4,6 +4,7 @@ base_config: configs/base.yaml
 task: source_code_level
 num_labels: 13
 label_set: source_code_level
+total_train_batch_size: 16
 
 train:
   # Paper §5.3: total train bs 16 (was 32), eval 32 (was 64) for hardware.
