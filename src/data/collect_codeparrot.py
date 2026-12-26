@@ -11,21 +11,24 @@ logger = get_logger("collect_codeparrot")
 
 DATASET = "codeparrot/github-code-clean"
 BASE_URL = "https://huggingface.co/datasets/codeparrot/github-code-clean/resolve/main"
+NUM_SHARDS = 880
+PYTHON_EXTENSIONS = (".py", ".py3", ".pyw", ".pyi")
 
 
 def _shard_files(start_shard: int = 0, max_shards: int | None = None) -> list[str]:
-    from huggingface_hub import HfApi
-
-    files = [
-        f for f in HfApi().list_repo_files(DATASET, repo_type="dataset")
-        if f.endswith(".parquet")
+    """Direct parquet shard URLs (the repo's loading script is deprecated in
+    datasets>=5, so always stream raw parquet files instead)."""
+    end = NUM_SHARDS if max_shards is None else min(start_shard + max_shards, NUM_SHARDS)
+    return [
+        f"{BASE_URL}/data/train-{i:05d}-of-{NUM_SHARDS:05d}.parquet"
+        for i in range(start_shard, end)
     ]
-    files.sort()
-    if max_shards is not None:
-        files = files[start_shard:start_shard + max_shards]
-    else:
-        files = files[start_shard:]
-    return [f"{BASE_URL}/{f}" for f in files]
+
+
+def _language_from_path(path: str | None) -> str | None:
+    if not isinstance(path, str):
+        return None
+    return "python" if path.lower().endswith(PYTHON_EXTENSIONS) else None
 
 
 def collect(mode: str = "shard", max_files: int = 2000,
@@ -34,19 +37,20 @@ def collect(mode: str = "shard", max_files: int = 2000,
     """Stream parquet shards, keep rows with language == python, write JSONL."""
     from datasets import load_dataset
 
-    if mode == "shard":
-        urls = _shard_files(start_shard=start_shard, max_shards=max_shards)
-        ds = load_dataset("parquet", data_files={"train": urls}, split="train",
-                          streaming=True)
-    else:
-        ds = load_dataset(DATASET, split="train", streaming=True)
+    urls = _shard_files(
+        start_shard=start_shard,
+        max_shards=max_shards if mode == "shard" else None,
+    )
+    ds = load_dataset("parquet", data_files={"train": urls}, split="train",
+                      streaming=True)
 
     rows: list[dict] = []
     seen = 0
     for rec in ds:
         seen += 1
-        lang = rec.get("language")
-        if lang is not None and str(lang).lower() != "python":
+        # Raw parquet rows have no `language` column; derive it from `path`.
+        lang = rec.get("language") or _language_from_path(rec.get("path"))
+        if lang is None or str(lang).lower() != "python":
             continue
         code = rec.get("code")
         if not isinstance(code, str) or not code.strip():
